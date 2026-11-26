@@ -330,9 +330,22 @@ func (api *Router) previewMusicUpload(w http.ResponseWriter, r *http.Request) {
 
 func safeMusicComponent(value string) (string, error) {
 	value = strings.TrimSpace(value)
-	value = strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(value)
+	value = strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return '-'
+		}
+		return r
+	}, value)
 	value = strings.Trim(value, ". ")
 	if value == "" || len(value) > 180 || strings.ContainsRune(value, '\x00') {
+		return "", errors.New("artist, album and filenames must be safe path components")
+	}
+	base := strings.ToUpper(strings.SplitN(value, ".", 2)[0])
+	if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" ||
+		len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
+		value = "-" + value
+	}
+	if len(value) > 180 {
 		return "", errors.New("artist, album and filenames must be safe path components")
 	}
 	return value, nil
@@ -530,6 +543,14 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 	// Ambiguous companion folders (multiple albums) are reported, not guessed.
 	companions := assignUploadCompanions(files, assignments)
 	imported, skipped, unmatched := []string{}, []string{}, []string{}
+	importError := func(status int, message, source, destination string, err error) {
+		log.Error(r.Context(), "Music upload import failed", "sessionId", chi.URLParam(r, "id"),
+			"libraryId", session.LibraryID, "source", source, "destination", destination,
+			"operation", message, "imported", len(imported), "skipped", len(skipped), err)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": message + ": " + err.Error()})
+	}
 	for _, name := range files {
 		track, ok := assignments[name]
 		if !ok {
@@ -546,19 +567,19 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 		if artist == "" {
 			artist = "Various Artists"
 		}
-		artist, _ = safeMusicComponent(artist)
+		folderArtist, _ := safeMusicComponent(artist)
 		albumName, _ := safeMusicComponent(track.Album)
-		dirs := []string{artist, albumName}
+		dirs := []string{folderArtist, albumName}
 		if disc := uploadDiscFolder(name); disc != "" {
 			dirs = append(dirs, disc)
 		}
 		folder, err := ensureUploadDirectory(lib.Path, dirs...)
 		if err != nil {
-			http.Error(w, "library is not writable: "+err.Error(), http.StatusConflict)
+			importError(http.StatusConflict, "cannot prepare library directory", name, filepath.Join(append([]string{lib.Path}, dirs...)...), err)
 			return
 		}
-		filename := path.Base(name)
-		if _, err = safeMusicComponent(filename); err != nil {
+		filename, err := safeMusicComponent(path.Base(name))
+		if err != nil {
 			unmatched = append(unmatched, name)
 			continue
 		}
@@ -567,7 +588,7 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 			skipped = append(skipped, name)
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
-			http.Error(w, "could not check destination", http.StatusInternalServerError)
+			importError(http.StatusInternalServerError, "could not check destination", name, dest, err)
 			return
 		}
 		src := filepath.Join(dir, "files", filepath.FromSlash(name))
@@ -575,7 +596,7 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 		// untouched, and failures leave the original staged file available to retry.
 		if musicExtensions[strings.ToLower(path.Ext(name))] {
 			if err := writeStagedTrackTags(src, track, artist); err != nil {
-				http.Error(w, "could not write track metadata", http.StatusUnprocessableEntity)
+				importError(http.StatusUnprocessableEntity, "could not write track metadata", name, dest, err)
 				return
 			}
 		}
@@ -583,7 +604,7 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 		// atomic and fails if another upload created the name in the meantime.
 		out, err := os.CreateTemp(folder, ".music-upload-*")
 		if err != nil {
-			http.Error(w, "cannot create library file", http.StatusConflict)
+			importError(http.StatusConflict, "cannot create library file", name, dest, err)
 			return
 		}
 		tmp := out.Name()
@@ -597,7 +618,7 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			_ = os.Remove(tmp)
-			http.Error(w, "could not store track", http.StatusInternalServerError)
+			importError(http.StatusInternalServerError, "could not store track", name, dest, err)
 			return
 		}
 		alreadyExists, err := publishUploadFile(tmp, dest)
@@ -607,8 +628,7 @@ func (api *Router) importMusicUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err != nil {
-			log.Error(r.Context(), "Could not publish uploaded track", "track", name, err)
-			http.Error(w, "could not publish track", http.StatusInternalServerError)
+			importError(http.StatusInternalServerError, "could not publish track", name, dest, err)
 			return
 		}
 		imported = append(imported, name)
