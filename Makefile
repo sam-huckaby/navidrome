@@ -1,5 +1,6 @@
 GO_VERSION=$(shell grep "^go " go.mod | cut -f 2 -d ' ')
 NODE_VERSION=$(shell cat .nvmrc)
+PWA_SOURCE ?= $(HOME)/echo-show-dev/Music/pwa/dist
 
 comma:=,
 GO_BUILD_TAGS=netgo,sqlite_fts5$(if $(EXTRA_BUILD_TAGS),$(comma)$(EXTRA_BUILD_TAGS))
@@ -197,6 +198,26 @@ build: check_go_env buildjs ##@Build Build the project
 
 buildall: deprecated build
 .PHONY: buildall
+
+pwa: ##@Build Replace the embedded Music PWA from PWA_SOURCE
+	@set -eu; \
+	source="$(PWA_SOURCE)"; destination="$(CURDIR)/ui/pwa"; \
+	python3 -c 'import pathlib, re, sys; \
+s = pathlib.Path(sys.argv[1]).resolve(); d = pathlib.Path(sys.argv[2]).resolve(); \
+fail = lambda message: sys.exit("PWA validation failed: " + message); \
+s.is_dir() or fail("source directory does not exist: " + str(s)); \
+(s != d and s not in d.parents and d not in s.parents) or fail("source and destination must not overlap"); \
+all((s / name).is_file() for name in ("index.html", "manifest.webmanifest", "sw.js")) or fail("missing index.html, manifest.webmanifest, or sw.js"); \
+html = (s / "index.html").read_text(encoding="utf-8"); \
+refs = re.findall(r"""(?:src|href)\s*=\s*["\x27](/pwa/[^"\x27?#]+)""", html); \
+any(ref.endswith(".js") for ref in refs) and any(ref.endswith(".css") for ref in refs) or fail("index.html must reference /pwa/ JavaScript and CSS assets"); \
+all((s / ref[len("/pwa/"):]).resolve().is_relative_to(s) and (s / ref[len("/pwa/"):]).is_file() for ref in refs) or fail("an index.html asset is missing or outside the build"); \
+not any(p.is_symlink() for p in s.rglob("*")) or fail("build contains a symbolic link")' "$$source" "$$destination"; \
+	echo "Updating $$destination from $$source"; \
+	rsync -rc --delete "$$source/" "$$destination/"; \
+	diff -qr "$$source/" "$$destination/" >/dev/null; \
+	echo "PWA updated. Rebuild and deploy Navidrome to embed the new files."
+.PHONY: pwa
 
 debug-build: check_go_env buildjs ##@Build Build the project (with remote debug on)
 	go build -gcflags="all=-N -l" -ldflags="-X github.com/navidrome/navidrome/consts.gitSha=$(GIT_SHA) -X github.com/navidrome/navidrome/consts.gitTag=$(GIT_TAG)" -tags=$(GO_BUILD_TAGS)

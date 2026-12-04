@@ -1,6 +1,6 @@
 # Private HTTPS and Music PWA deployment
 
-Navidrome embeds the deployable build of the separate Music client in `ui/pwa/` and serves it at `https://music.example.com/pwa/`. Navidrome's `/rest/` API remains on the same origin. To update the PWA, replace **all** files in `ui/pwa/` with a fresh build from `Music/pwa/dist/`, then rebuild and deploy Navidrome. Do not deploy `pwa/src/` or `node_modules/`. The PWA build uses absolute `/pwa/` and `/rest/` paths, so use a root `BaseURL` (no path prefix).
+Navidrome embeds the deployable build of the separate Music client in `ui/pwa/` and serves it at `https://music.example.com/pwa/`. Navidrome's `/rest/` API remains on the same origin. To update the PWA, run `make pwa` from the Navidrome repository. It validates and copies the build from `~/echo-show-dev/Music/pwa/dist/`, removing old files from `ui/pwa/`. Override the source if needed with `make pwa PWA_SOURCE=/path/to/dist`. Python 3 and `rsync` are required. The command does not build or deploy Navidrome; rebuild and deploy it afterward. Do not deploy `pwa/src/` or `node_modules/`. The PWA build uses absolute `/pwa/` and `/rest/` paths, so use a root `BaseURL` (no path prefix).
 
 ## DNS and certificates
 
