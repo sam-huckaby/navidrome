@@ -113,11 +113,12 @@ func NewAlbumRepository(db dbx.Builder) model.AlbumRepository {
 		"artist":       "compilation, order_album_artist_name, order_album_name",
 		"album_artist": "compilation, order_album_artist_name, order_album_name",
 		// TODO Rename this to just year (or date)
-		"max_year":       "coalesce(nullif(original_date,''), cast(max_year as text)), release_date, " + naturalSort("album.name"),
-		"random":         "random",
-		"recently_added": recentlyAddedSort(),
-		"starred_at":     "starred, starred_at",
-		"rated_at":       "rating, rated_at",
+		"max_year":         "coalesce(nullif(original_date,''), cast(max_year as text)), release_date, " + naturalSort("album.name"),
+		"random":           "random",
+		"recently_added":   recentlyAddedSort(),
+		"audiobook_recent": "audiobook_progress.updated_at, album.id",
+		"starred_at":       "starred, starred_at",
+		"rated_at":         "rating, rated_at",
 	})
 	return r
 }
@@ -194,6 +195,7 @@ func allRolesFilter(_ string, value any) Sqlizer {
 
 func (r *albumRepository) CountAll(ctx context.Context, options ...model.QueryOptions) (int64, error) {
 	query := r.newSelect(ctx)
+	query = r.withAudiobookProgress(ctx, query, options...)
 	query = r.applyLibraryFilter(ctx, query)
 	if filtersNeedAnnotation(r.applyFilters(query, options...)) {
 		query = r.withAnnotation(ctx, query, "album.id")
@@ -370,7 +372,18 @@ func (r *albumRepository) selectAlbum(ctx context.Context, options ...model.Quer
 	sql := r.newSelect(ctx, options...).Columns("album.*", "library.path as library_path", "library.name as library_name").
 		LeftJoin("library on album.library_id = library.id")
 	sql = r.withAnnotation(ctx, sql, "album.id")
+	sql = r.withAudiobookProgress(ctx, sql, options...)
 	return r.applyLibraryFilter(ctx, sql)
+}
+
+// Progress is per user and already exists for books played before this query was
+// introduced. An inner join excludes unplayed books without relying on music
+// scrobbles; using the same join for CountAll keeps pagination totals correct.
+func (r *albumRepository) withAudiobookProgress(ctx context.Context, query SelectBuilder, options ...model.QueryOptions) SelectBuilder {
+	if len(options) == 0 || options[0].Sort != "audiobook_recent" {
+		return query
+	}
+	return query.Join("audiobook_progress ON audiobook_progress.album_id = album.id AND audiobook_progress.user_id = ?", loggedUser(ctx).ID)
 }
 
 func (r *albumRepository) Get(ctx context.Context, id string) (*model.Album, error) {

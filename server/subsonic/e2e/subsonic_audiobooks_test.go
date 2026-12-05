@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 
+	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/model"
 	"github.com/navidrome/navidrome/server/subsonic/responses"
 	. "github.com/onsi/ginkgo/v2"
@@ -122,6 +123,40 @@ var _ = Describe("Audiobook endpoints", func() {
 			"positionMs", strconv.FormatInt(1<<50, 10)).Status).To(Equal(responses.StatusFailed))
 		Expect(doReqWithUser(reader, "getAudiobookProgress", "id", "unknown").Error.Code).To(Equal(responses.ErrorDataNotFound))
 		Expect(audiobookXMLRequest("getAudiobookProgress", "id", book.ID).Body.String()).To(ContainSubstring("<audiobookProgress"))
+	})
+
+	It("lists recently played books from per-user progress, including existing and completed progress", func() {
+		reader := createUser("recent-book-reader", "recent-book-reader", "Recent Reader", false)
+		Expect(doReqWithUser(reader, "getAudiobooks", "type", "recent").Audiobooks.Album).To(BeEmpty())
+		otherChapter := doReq("getAudiobook", "id", otherBook.ID).Audiobook.Song[0].Id
+
+		// Historical progress is sufficient; neither book needs a music scrobble.
+		Expect(ds.Album().SaveAudiobookProgress(ctx, model.AudiobookProgress{
+			AlbumID: book.ID, UserID: reader.ID, TrackID: chapterID, PositionMs: 45000, Completed: true,
+		})).To(Succeed())
+		Expect(ds.Album().SaveAudiobookProgress(ctx, model.AudiobookProgress{
+			AlbumID: otherBook.ID, UserID: reader.ID, TrackID: otherChapter, PositionMs: 10000,
+		})).To(Succeed())
+		_, err := db.Db().Exec("UPDATE audiobook_progress SET updated_at = '2000-01-01 00:00:00' WHERE album_id = ?", book.ID)
+		Expect(err).ToNot(HaveOccurred())
+		recent := doReqWithUser(reader, "getAudiobooks", "type", "recent").Audiobooks.Album
+		Expect(recent).To(HaveLen(2))
+		Expect(recent[0].Id).To(Equal(otherBook.ID))
+		Expect(recent[1].Id).To(Equal(book.ID))
+		Expect(doReq("getAudiobooks", "type", "recent").Audiobooks.Album).To(BeEmpty())
+
+		// Resuming an older book moves it to the front and pagination remains accurate.
+		Expect(doReqWithUser(reader, "saveAudiobookProgress", "id", book.ID,
+			"trackId", chapterID, "positionMs", "1000").Status).To(Equal(responses.StatusOK))
+		recent = doReqWithUser(reader, "getAudiobooks", "type", "recent", "size", "1").Audiobooks.Album
+		Expect(recent).To(HaveLen(1))
+		Expect(recent[0].Id).To(Equal(book.ID))
+		page := doRawReqWithUser(reader, "getAudiobooks", "type", "recent", "size", "1", "offset", "1")
+		Expect(page.Header().Get("x-total-count")).To(Equal("2"))
+		Expect(parseJSONResponse(page).Audiobooks.Album[0].Id).To(Equal(otherBook.ID))
+
+		Expect(ds.User().SetUserLibraries(ctx, reader.ID, nil)).To(Succeed())
+		Expect(doReqWithUser(reader, "getAudiobooks", "type", "recent").Audiobooks.Album).To(BeEmpty())
 	})
 
 	It("does not expose books or progress from inaccessible libraries", func() {

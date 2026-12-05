@@ -30,6 +30,10 @@ func AlbumsByRecent() Options {
 	return addDefaultFilters(Options{Sort: "playDate", Order: "desc", Filters: Gt{"play_date": time.Time{}}})
 }
 
+func AudiobooksByRecent() Options {
+	return addDefaultFilters(Options{Sort: "audiobook_recent", Order: "desc"})
+}
+
 func AlbumsByFrequent() Options {
 	return addDefaultFilters(Options{Sort: "playCount", Order: "desc", Filters: Gt{"play_count": 0}})
 }

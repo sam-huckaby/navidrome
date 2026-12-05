@@ -35,6 +35,9 @@ func (api *Router) getAlbumList(r *http.Request, audiobook bool) (model.Albums, 
 		opts = filter.AlbumsByNewest()
 	case "recent":
 		opts = filter.AlbumsByRecent()
+		if audiobook {
+			opts = filter.AudiobooksByRecent()
+		}
 	case "random":
 		opts = filter.AlbumsByRandom()
 	case "alphabeticalByName":
